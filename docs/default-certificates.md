@@ -89,11 +89,19 @@ Replacing the API cert with a cert-manager-managed one would be strictly worse:
 
 1. **Nothing to fix.** The leaf re-mints monthly under a CA pinned to 2036, and the kubeconfig
    client credential (`system:admin`) runs to 2036 as well. There is no expiry cliff.
-2. **It is not cert-manager-addressable.** The apiserver serves from operator-managed
-   static-pod certificate paths; there is no `defaultCertificate`-style hook that accepts a
-   cert-manager Secret. Taking it over means hand-swapping files on control-plane nodes —
-   acquiring manual renewal responsibility for zero benefit, with real risk of locking
-   yourself out mid-swap. That territory belongs to the recovery runbook, not this repo.
+2. **A supported hook exists (OCP 4.22+) — but adopting it costs more than it saves.**
+   `apiservers.config.openshift.io/cluster` carries `spec.servingCerts.namedCertificates[]`:
+   a tls Secret in `openshift-config` bound to an FQDN; the apiserver serves it when the
+   client's SNI matches, else falls back to the operator-managed default (field verified on
+   sno2 `4.22.25`, currently unset). Cert-manager can issue into that Secret and renewal
+   hot-reloads without a pod revision
+   ([add](https://docs.redhat.com/en/documentation/red_hat_openshift/4.22/secure-customize_certificates_api_add_named),
+   [renew](https://docs.redhat.com/en/documentation/red_hat_openshift/4.22/secure-customize_certificates_api_renew_named)).
+   The costs: first adoption rolls a new API server revision (brief control-plane churn,
+   pronounced on SNO); never name `api-int.<cluster>.<base>` — the docs warn it degrades the
+   cluster; and every client pinning the `lb-signer` CA breaks until it trusts yours.
+   Hand-swapping files in the static-pod paths remains unsupported — that stays
+   recovery-runbook territory.
 3. **Scope.** This repo covers the router/ingress certificate only (README § Scope); the
    ingress placeholder was the only unmanaged-expiry piece.
 
@@ -105,8 +113,9 @@ When you *would* act on the API side:
   — not cert-manager.
 - **Accessing the API under a different name**: the served cert's SANs cover exactly
   `api.<domain>` (observed on sno2: `DNS:api.sno2.syangsao.net` only). Any other hostname or
-  IP yields an x509 name mismatch — fix the DNS/hostname choice rather than issuing a new
-  certificate.
+  IP yields an x509 name mismatch. OCP 4.22+ supports a named certificate for extra FQDNs via
+  `spec.servingCerts.namedCertificates` (see point 2 above — mind the `api-int` prohibition
+  and the trust-redistribution cost); otherwise fix the DNS/hostname choice.
 
 ## Checking your own cluster
 

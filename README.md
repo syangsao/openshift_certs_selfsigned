@@ -47,8 +47,9 @@ internals: [docs/default-certificates.md](docs/default-certificates.md).
 - ✅ Router wildcard certificate (`*.apps.<domain>`) — console, OAuth (`oauth-openshift`),
   CLI-through-router, all application routes.
 - ❌ kube-apiserver / service-network / machine certs. The API cert auto-renews every 30
-  days under a CA pinned to 2036 and needs nothing
-  ([rationale](docs/default-certificates.md)); if rotation ever fails, use
+  days under a CA pinned to 2036 and needs nothing; OCP 4.22+ does expose a supported
+  custom-API-cert hook (`spec.servingCerts.namedCertificates`) if ever needed —
+  [rationale](docs/default-certificates.md). If rotation ever fails, use
   [Recovering from expired control plane certificates](https://docs.redhat.com/en/documentation/red_hat_openshift/4.20/administer-dr_recover_expired_control_plane_certs).
 - Hosted control planes (ROSA/OSD/HCP): unvalidated by the KB thread's unanswered question —
   test on a non-production cluster first.
