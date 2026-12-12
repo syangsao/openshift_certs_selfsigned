@@ -80,16 +80,16 @@ $ ./scripts/40-verify.sh            # Ready, SANs, key match, served-cert finger
 `APP_DOMAIN` is auto-detected from `ingresses.config/cluster`; override with
 `export APP_DOMAIN=apps.mycluster.example.com`.
 
-## Building the configuration in cert-manager (object by object)
+## Cert-manager configuration (the objects)
 
-The scripts execute exactly these stages; hand-build or GitOps equivalent below. All objects
-live in `openshift-ingress`: namespaced `Issuer`s reading same-namespace secrets avoid the
-`ClusterIssuer` cluster-resource-namespace requirement, and the leaf Secret lands where the
-IngressController reads `defaultCertificate` from. Verify each stage before the next.
+The four objects making up the chain — identical to `manifests/`, shown inline with the
+reasoning behind each field (hand-build / GitOps reference). All live in `openshift-ingress`:
+namespaced `Issuer`s reading same-namespace secrets avoid the `ClusterIssuer`
+cluster-resource-namespace requirement, and the leaf Secret lands where the IngressController
+reads `defaultCertificate` from. Application order and commands:
+[Manual procedure](#manual-procedure).
 
-### 1. Bootstrap: `selfSigned` Issuer + root CA Certificate
-
-`manifests/selfsigned-bootstrap.yaml` applies both objects:
+### 1. `selfSigned` bootstrap Issuer + root CA Certificate (`manifests/selfsigned-bootstrap.yaml`)
 
 ```yaml
 apiVersion: cert-manager.io/v1
@@ -127,12 +127,7 @@ spec:
   '"selfSigned"'`). Older builds: `./scripts/10-create-ca.sh --openssl` produces the same
   Secret locally.
 
-```console
-$ oc apply -f manifests/selfsigned-bootstrap.yaml
-$ oc -n openshift-ingress wait --for=condition=Ready certificate/selfsigned-ca --timeout=120s
-```
-
-### 2. `ca` Issuer — signs leaves from that Secret
+### 2. `ca` Issuer — signs leaves from that Secret (`manifests/issuer.yaml`)
 
 ```yaml
 apiVersion: cert-manager.io/v1
@@ -149,12 +144,7 @@ spec:
 `secretRef.name` seen in older material is pruned by current builds (the Issuer then never
 reaches Ready — see troubleshooting).
 
-```console
-$ oc apply -f manifests/issuer.yaml
-$ oc -n openshift-ingress get issuer selfsigned-ca-issuer   # READY True, "Signing CA verified"
-```
-
-### 3. Wildcard leaf Certificate — what the router serves
+### 3. Wildcard leaf Certificate — what the router serves (`manifests/certificate.yaml`)
 
 ```yaml
 apiVersion: cert-manager.io/v1
@@ -188,32 +178,69 @@ spec:
 SANs cover every route hostname plus the apex; `server auth` is required for strict TLS
 clients; short-lived leaf with early auto-renewal and a fresh key per renewal.
 
-```console
-$ sed 's/__APP_DOMAIN__/apps.<domain>/g' manifests/certificate.yaml | oc apply -f -
-$ oc -n openshift-ingress wait --for=condition=Ready certificate/router-certs-selfsigned --timeout=180s
-```
+### 4. IngressController wiring (consumer side — not a cert-manager object)
 
-### 4. Wire the IngressController — the only behavioral change
+`ingresscontroller/default` gets `spec.defaultCertificate.name: router-certs-selfsigned` —
+one router rollout at cutover; renewals hot-reload afterward
+([Renewal behaviour](#renewal-behaviour-why-this-does-not-expire-again)). Arrange client
+trust **before** flipping it ([Client trust](#client-trust-self-signed--you-own-distribution))
+or browsers/bastions/nodes report `unknown authority` immediately after. Commands:
+[Manual procedure](#manual-procedure) step 5.
 
-```console
-$ oc -n openshift-ingress-operator patch ingresscontroller.operator default --type=merge \
-      -p '{"spec":{"defaultCertificate":{"name":"router-certs-selfsigned"}}}'
-$ oc -n openshift-ingress rollout status deployment/router-default --timeout=300s
-```
+## Manual procedure
 
-One router rollout, ever; renewals hot-reload afterward ([Renewal behaviour](#renewal-behaviour-why-this-does-not-expire-again)).
-Arrange client trust **before** cutover ([Client trust](#client-trust-self-signed--you-own-distribution))
-or browsers/bastions/nodes will report `unknown authority` immediately after.
+Ordered steps; each verifies before the next. The [Quick start](#quick-start) scripts execute
+exactly these: `10-create-ca.sh` → 1, `20-issue-cert.sh` → 2–3, `30-wire-ingress.sh` → 4–5,
+`40-verify.sh` → 6. `<domain>` = output of
+`oc get ingresses.config/cluster -o jsonpath='{.spec.domain}'`.
 
-Script mapping: `10-create-ca.sh` → stage 1, `20-issue-cert.sh` → stages 2–3,
-`30-wire-ingress.sh` → stage 4, `40-verify.sh` → verification below.
+1. **Bootstrap the root CA** — applies the `selfSigned` Issuer + isCA Certificate:
+
+   ```console
+   $ oc apply -f manifests/selfsigned-bootstrap.yaml
+   $ oc -n openshift-ingress wait --for=condition=Ready certificate/selfsigned-ca --timeout=120s
+   ```
+
+2. **Create the `ca` Issuer**:
+
+   ```console
+   $ oc apply -f manifests/issuer.yaml
+   $ oc -n openshift-ingress get issuer selfsigned-ca-issuer   # READY True, "Signing CA verified"
+   ```
+
+3. **Issue the wildcard leaf** and inspect it:
+
+   ```console
+   $ sed 's/__APP_DOMAIN__/apps.<domain>/g' manifests/certificate.yaml | oc apply -f -
+   $ oc -n openshift-ingress wait --for=condition=Ready certificate/router-certs-selfsigned --timeout=180s
+   $ oc -n openshift-ingress get secret router-certs-selfsigned \
+         -o jsonpath='{.data.tls\.crt}' | base64 -d \
+         | openssl x509 -noout -subject -issuer -dates -ext subjectAltName
+   ```
+
+4. **Distribute client trust before cutover** (details: [Client trust](#client-trust-self-signed--you-own-distribution)); node-level option:
+
+   ```console
+   $ oc -n openshift-config create configmap custom-ca --from-file=ca-bundle.crt=selfsigned-ca.crt
+   $ oc patch proxy/cluster --type=merge --patch='{"spec":{"trustedCA":{"name":"custom-ca"}}}'
+   ```
+
+5. **Wire the IngressController** — the only behavioral change (one router rollout, ever):
+
+   ```console
+   $ oc -n openshift-ingress-operator patch ingresscontroller.operator default --type=merge \
+         -p '{"spec":{"defaultCertificate":{"name":"router-certs-selfsigned"}}}'
+   $ oc -n openshift-ingress rollout status deployment/router-default --timeout=300s
+   ```
+
+6. **Verify** — `./scripts/40-verify.sh`, or the commands under [Verification](#verification).
 
 ## Renewal behaviour (why this does not expire again)
 
 - Renewal rewrites only the Secret **contents** (name unchanged) → kubelet propagates →
   router **hot-reloads**; no rollout, no downtime.
-- Changing `spec.defaultCertificate.name` triggers a rolling update (stage 4 — once, at
-  cutover).
+- Changing `spec.defaultCertificate.name` triggers a rolling update ([Manual procedure](#manual-procedure)
+  step 5 — once, at cutover).
 - The 10-year root renews ~30 days before its own expiry; leaves re-sign at their next
   renewal (≤ 90 days later) — redistribute `selfsigned-ca.crt` when that happens
   ([troubleshooting](docs/troubleshooting.md) § "Root CA rotated").
