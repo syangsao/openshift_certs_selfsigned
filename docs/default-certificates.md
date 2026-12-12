@@ -76,6 +76,38 @@ A new kubeconfig is needed only when a **signing CA itself** is replaced — e.g
 or a cluster rebuild. Consequently, the KB's `:6443 x509 ... expired` symptom means rotation
 *failed*, not that it occurred — routine renewal requires no client-side action.
 
+## Why the API cert is deliberately left alone (no cert-manager chain for it)
+
+| | API serving cert | Ingress default (before this repo's runbook) |
+|---|---|---|
+| Managed by | kube-apiserver operator (control-plane static-pod resources) | generated once at install; nothing rotates it |
+| Leaf lifetime | 30 days, **auto-renews** | 2 years, **never rotates** |
+| Signing CA | `kube-apiserver-lb-signer`, to 2036, pinned in every kubeconfig | `ingress-operator@<ts>`, 2 years |
+| Renewal impact on clients | none — leaf churn invisible (verified: `openssl verify` OK, live session authenticated) | expiry cliff → console/OAuth/auth-operator breakage |
+
+Replacing the API cert with a cert-manager-managed one would be strictly worse:
+
+1. **Nothing to fix.** The leaf re-mints monthly under a CA pinned to 2036, and the kubeconfig
+   client credential (`system:admin`) runs to 2036 as well. There is no expiry cliff.
+2. **It is not cert-manager-addressable.** The apiserver serves from operator-managed
+   static-pod certificate paths; there is no `defaultCertificate`-style hook that accepts a
+   cert-manager Secret. Taking it over means hand-swapping files on control-plane nodes —
+   acquiring manual renewal responsibility for zero benefit, with real risk of locking
+   yourself out mid-swap. That territory belongs to the recovery runbook, not this repo.
+3. **Scope.** This repo covers the router/ingress certificate only (README § Scope); the
+   ingress placeholder was the only unmanaged-expiry piece.
+
+When you *would* act on the API side:
+
+- **Rotation fails** (rare): watch `oc get co kube-apiserver` for `Degraded=True`; recovery
+  path is [Recovering from expired control plane
+  certificates](https://docs.redhat.com/en/documentation/red_hat_openshift/4.20/administer-dr_recover_expired_control_plane_certs)
+  — not cert-manager.
+- **Accessing the API under a different name**: the served cert's SANs cover exactly
+  `api.<domain>` (observed on sno2: `DNS:api.sno2.syangsao.net` only). Any other hostname or
+  IP yields an x509 name mismatch — fix the DNS/hostname choice rather than issuing a new
+  certificate.
+
 ## Checking your own cluster
 
 ```console

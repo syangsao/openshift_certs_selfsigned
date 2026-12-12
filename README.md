@@ -70,6 +70,9 @@ cert-manager v1.13. `00-prereq-check.sh` probes your cluster's Issuer CRD, and
   expired *apiserver* certificate (`oc login https://api...:6443` → x509 error) among its
   symptoms, but that is a separate recovery path
   ([Recovering from expired control plane certificates](https://docs.redhat.com/en/documentation/red_hat_openshift/4.20/administer-dr_recover_expired_control_plane_certs)).
+  The API cert needs no management of its own — 30-day auto-renewing leaf under a CA pinned
+  to 2036; see [`docs/default-certificates.md`](docs/default-certificates.md) § "Why the API
+  cert is deliberately left alone".
 - Hosted control planes (ROSA/OSD/HCP): the KB comment thread has an **unanswered** question
   about hosted-cluster specifics; validate on a non-production cluster first.
 
