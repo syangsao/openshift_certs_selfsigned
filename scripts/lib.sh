@@ -18,11 +18,12 @@ require_oc_login() {
 }
 
 # Cluster apps domain, e.g. apps.cluster-abc.example.com. Honors $APP_DOMAIN override.
+# Diagnostics go to stderr so "$(app_domain)" captures only the domain.
 app_domain() {
   if [[ -z "${APP_DOMAIN:-}" ]]; then
     APP_DOMAIN="$(oc get ingresses.config/cluster -o jsonpath='{.spec.domain}')"
     [[ -n "$APP_DOMAIN" ]] || die "could not detect apps domain; set APP_DOMAIN env var"
-    log "detected APP_DOMAIN=${APP_DOMAIN}"
+    printf '\033[1;34m==>\033[0m detected APP_DOMAIN=%s\n' "$APP_DOMAIN" >&2
   fi
   printf '%s' "$APP_DOMAIN"
 }
