@@ -1,0 +1,83 @@
+# Default certificates: API vs Ingress — observed defaults
+
+What OpenShift actually installs as its **default** serving certificates, recorded from a
+real fresh install. The two families behave *very* differently, which is why the KB symptom
+list conflates them (an expired `:6443` cert is a different failure mode than an expired
+ingress cert — see [background.md](background.md)).
+
+| | API serving cert | Ingress default cert |
+|---|---|---|
+| Served at | `https://api.<domain>:6443` | `https://<route>.apps.<domain>` via routers |
+| Secret / location | managed on control-plane nodes (static pod resources) | `router-certs-default` in `openshift-ingress`, signed by `router-ca` in `openshift-ingress-operator` |
+| Subject | `CN=api.<domain>` | `CN=*.apps.<domain>` |
+| Issuer | `OU=openshift, CN=kube-apiserver-lb-signer` | `CN=ingress-operator@<unix-timestamp>` (self-signed CA) |
+| Validity | **30 days** | **2 years** |
+| Rotation | **automatic** — renews itself weeks before expiry | **none** — placeholder, never rotated (RFE-4997 history) |
+| Action needed | none unless rotation breaks (`oc get co kube-apiserver`) | replace with this repo's cert-manager chain to remove the expiry cliff |
+
+## Observed on a fresh install (evidence)
+
+Single-node OpenShift **sno2**, install completed `2026-12-12T01:01:55Z`, node kubelet
+version `v1.35.10`, observed ~3 h after install (2026-12-11 local / 2026-12-12 UTC):
+
+```text
+API — probed live at api.sno2.syangsao.net:6443:
+  subject=CN = api.sno2.syangsao.net
+  issuer =OU = openshift, CN = kube-apiserver-lb-signer
+  notBefore=Dec 12 00:38:15 2026 GMT
+  notAfter =Jan 11 00:38:16 2027 GMT        # 30-day lifetime, minted at install
+  SAN: DNS:api.sno2.syangsao.net            # external API hostname; SAN set varies per cluster
+
+Ingress — secrets present ~3 h after install:
+  openshift-ingress/router-certs-default:
+    subject=CN = *.apps.sno2.syangsao.net
+    issuer =CN = ingress-operator@1797036170
+    notBefore=Dec 12 00:42:50 2026 GMT
+    notAfter =Dec 11 00:42:51 2028 GMT      # 2-year lifetime
+  openshift-ingress-operator/router-ca:
+    subject=issuer=CN = ingress-operator@1797036170   # self-signed
+    notBefore=Dec 12 00:42:49 2026 GMT
+    notAfter =Dec 11 00:42:50 2028 GMT      # 2-year lifetime
+```
+
+Notes from the same observation:
+
+- Both ingress certs are generated **at install time** and share one timestamped self-signed
+  CA (`ingress-operator@…`). They are explicitly documented placeholders — *"Do not use
+  Operator-generated default certificates in production clusters."*
+- The API cert's short 30-day life is **by design**: the control plane renews it long before
+  expiry. Only intervene if renewal fails — recovery path:
+  [Recovering from expired control plane certificates](https://docs.redhat.com/en/documentation/red_hat_openshift/4.20/administer-dr_recover_expired_control_plane_certs).
+  Do **not** apply this repo's procedure to it; different mechanism, different owner.
+- Once a custom `spec.defaultCertificate.name` is wired (this repo's step 4),
+  `router-certs-default` is no longer created — its absence afterwards is expected.
+- `router-ca` lives in **`openshift-ingress-operator`**, not `openshift-ingress`; checking
+  the wrong namespace yields a misleading `NotFound`.
+
+## Checking your own cluster
+
+```console
+# API serving certificate (any host that can reach the API endpoint):
+$ echo | openssl s_client -connect api.<domain>:6443 2>/dev/null \
+      | openssl x509 -noout -subject -issuer -dates -ext subjectAltName
+
+# Ingress default certificate and its signing CA:
+$ oc -n openshift-ingress get secret router-certs-default \
+      -o jsonpath='{.data.tls\.crt}' | base64 -d \
+      | openssl x509 -noout -subject -issuer -dates
+$ oc -n openshift-ingress-operator get secret router-ca \
+      -o jsonpath='{.data.tls\.crt}' | base64 -d \
+      | openssl x509 -noout -subject -dates
+
+# Which certificate is the router actually configured to serve?
+$ oc -n openshift-ingress-operator get ingresscontroller default \
+      -o jsonpath='{.spec.defaultCertificate.name}'   # empty => operator-generated default
+```
+
+Days-remaining quick math (GNU date):
+
+```console
+$ exp=$(echo | openssl s_client -connect api.<domain>:6443 2>/dev/null \
+        | openssl x509 -noout -enddate | cut -d= -f2)
+$ echo $(( ( $(date -d "$exp" +%s) - $(date +%s) ) / 86400 )) days remaining
+```

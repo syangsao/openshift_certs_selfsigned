@@ -28,7 +28,9 @@ and root cause so the runbook stands alone.
 > https://api.<cluster>:6443` failing with an x509 expiry error. That is the
 > **kube-apiserver** serving certificate expiring — a distinct scenario recovered via
 > [Recovering from expired control plane certificates](https://docs.redhat.com/en/documentation/red_hat_openshift/4.20/administer-dr_recover_expired_control_plane_certs),
-> not by this repo's procedure.
+> not by this repo's procedure. Observed default characteristics of both cert families
+> (30-day auto-renewing API cert vs 2-year static ingress cert) are recorded in
+> [default-certificates.md](default-certificates.md).
 
 ## Root cause
 

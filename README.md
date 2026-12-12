@@ -242,6 +242,10 @@ See [`docs/troubleshooting.md`](docs/troubleshooting.md): unknown-authority erro
 `RouterCertsDegraded` requirements, a `Certificate` stuck not-Ready, and why
 `router-certs-default` going missing is *expected* once a custom certificate is wired.
 
+For what the cluster installs *before* you touch anything — including why the API cert
+(30-day, auto-renewing) and the ingress cert (2-year, never rotated) fail differently — see
+[`docs/default-certificates.md`](docs/default-certificates.md).
+
 ## Repository layout
 
 ```
@@ -249,6 +253,7 @@ manifests/   selfsigned-bootstrap.yaml (selfSigned Issuer + isCA Certificate),
              issuer.yaml (ca Issuer), certificate.yaml (leaf template with __APP_DOMAIN__)
 scripts/     00-prereq-check, 10-create-ca, 20-issue-cert, 30-wire-ingress, 40-verify
 docs/        background.md (symptoms / diagnostics / root cause from the KB),
+             default-certificates.md (observed API vs Ingress default certs),
              troubleshooting.md
 ```
 
