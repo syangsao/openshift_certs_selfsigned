@@ -54,6 +54,28 @@ Notes from the same observation:
 - `router-ca` lives in **`openshift-ingress-operator`**, not `openshift-ingress`; checking
   the wrong namespace yields a misleading `NotFound`.
 
+## Why the 30-day API rotation does NOT require a new kubeconfig
+
+Clients pin **CAs**, not leaf certificates. Observed on sno2: the install-time
+`auth/kubeconfig` `certificate-authority-data` is a 5-cert bundle —
+
+| Entry | Subject | Role | Expires |
+|---|---|---|---|
+| 0–1 | `*.apps.<domain>` + `ingress-operator@<ts>` CA | ingress (unused for API auth) | Dec 2028 |
+| 2 | `kube-apiserver-localhost-signer` | localhost services | Dec 2036 |
+| 3 | `kube-apiserver-service-network-signer` | service network | Dec 2036 |
+| 4 | **`kube-apiserver-lb-signer`** | **signs the API serving cert** | **Dec 2036** |
+
+The rotating 30-day leaf is re-minted under entry 4's CA, so leaf churn is invisible to
+clients; verified with `openssl verify` (served chain vs kubeconfig bundle → OK) and a live
+authenticated session. The kubeconfig's embedded client credential (`system:admin`, signed by
+`admin-kubeconfig-signer`) is likewise valid to 2036.
+
+A new kubeconfig is needed only when a **signing CA itself** is replaced — e.g. after
+[recovering from expired control plane certificates](https://docs.redhat.com/en/documentation/red_hat_openshift/4.20/administer-dr_recover_expired_control_plane_certs)
+or a cluster rebuild. Consequently, the KB's `:6443 x509 ... expired` symptom means rotation
+*failed*, not that it occurred — routine renewal requires no client-side action.
+
 ## Checking your own cluster
 
 ```console
