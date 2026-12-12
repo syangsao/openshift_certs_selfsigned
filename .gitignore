@@ -1,0 +1,6 @@
+# Local artifacts produced by the scripts — never commit key material or backups
+backup/
+build/
+selfsigned-ca.crt
+*.key
+*.pem

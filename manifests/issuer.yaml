@@ -1,0 +1,17 @@
+# Namespaced CA issuer in openshift-ingress.
+#
+# The Certificate in certificate.yaml references this issuer with kind: Issuer
+# (a same-namespace reference, matching the OCP docs pattern "Create certificates
+# for the Ingress Controller"). It signs leaf certificates using the keypair in
+# Secret selfsigned-ca-key-pair (created by scripts/10-create-ca.sh).
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: selfsigned-ca-issuer
+  namespace: openshift-ingress
+  labels:
+    app.kubernetes.io/name: openshift-certs-selfsigned
+spec:
+  ca:
+    secretRef:
+      name: selfsigned-ca-key-pair

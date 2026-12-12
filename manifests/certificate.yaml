@@ -1,0 +1,42 @@
+# Wildcard leaf certificate for the router's default certificate, issued and
+# auto-renewed by the cert-manager Operator for Red Hat OpenShift.
+#
+# Render with your cluster's apps domain (ingresses.config/cluster .spec.domain):
+#   sed 's/__APP_DOMAIN__/apps.cluster-example.com/g' manifests/certificate.yaml | oc apply -f -
+#
+# Notes:
+# - dnsNames covers the apex apps domain and the wildcard, so every route host
+#   (<route>.apps.<domain>, incl. oauth-openshift and the console) validates.
+# - "server auth" usage is required so strict TLS clients accept the leaf for
+#   HTTPS serving (Extended Key Usage: serverAuth).
+# - On renewal cert-manager rewrites only this Secret's contents (tls.crt/tls.key);
+#   the router hot-reloads without a rolling update. Renaming the Secret (or
+#   changing spec.defaultCertificate.name) is what triggers a router rollout.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: router-certs-selfsigned
+  namespace: openshift-ingress
+  labels:
+    app.kubernetes.io/name: openshift-certs-selfsigned
+spec:
+  secretName: router-certs-selfsigned
+  commonName: "__APP_DOMAIN__"
+  dnsNames:
+    - "__APP_DOMAIN__"
+    - "*.__APP_DOMAIN__"
+  isCA: false
+  privateKey:
+    algorithm: RSA
+    size: 2048
+    rotationPolicy: Always
+  duration: 2160h # 90 days
+  renewBefore: 720h # renew 30 days before expiry
+  usages:
+    - digital signature
+    - key encipherment
+    - server auth
+  issuerRef:
+    name: selfsigned-ca-issuer
+    kind: Issuer
+    group: cert-manager.io
