@@ -58,6 +58,7 @@ Common causes:
 | Malformed CA keypair | issuer reports unable to sign | re-run `10-create-ca.sh --force` (accepts leaf invalidation) |
 | Issuer/Certificate name mismatch | certificate refers to unknown issuer | names here: Issuer `selfsigned-ca-issuer`, kind `Issuer`, group `cert-manager.io` |
 | cert-manager operator too old | CRD/field rejected | need ≥ 1.13.0 (`00-prereq-check.sh`) |
+| `spec.selfSigned` unsupported (old build) | bootstrap Certificate fails with `BadConfig` / issuer never signs | `10-create-ca.sh` auto-falls back to `--openssl`; probe: `00-prereq-check.sh` |
 
 ## `router-certs-default` / `router-ca` are gone — is that broken?
 
@@ -67,6 +68,18 @@ note). Only delete/renew `router-ca` when an IngressController still consumes an
 operator-generated chain; verify each IngressController's `spec.defaultCertificate.name`
 first, and confirm the intended certificate is actually served (SNI probe + fingerprint
 compare — `scripts/40-verify.sh`).
+
+## Root CA rotated (`--force` or natural CA renewal) — clients suddenly untrusted
+
+Existing leaves stay **valid under the old root** until their own renewal (≤ 90 days);
+cert-manager re-signs them under the new root at that point. Clients still holding the old
+anchor see `x509: certificate signed by unknown authority` in the interim. Fix forward:
+
+1. Refresh the distributable copy: `./scripts/10-create-ca.sh` (no `--force` — keeps the CA,
+   re-extracts `selfsigned-ca.crt`), then re-distribute per *Client trust* in the README.
+2. To force immediate re-signing instead of waiting: delete `Certificate router-certs-selfsigned`
+   and re-run `./scripts/20-issue-cert.sh` (brief window while the served secret is rewritten;
+   rollback to operator defaults remains available if needed).
 
 ## Avoiding router downtime during cert swaps
 

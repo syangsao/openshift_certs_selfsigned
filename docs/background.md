@@ -40,6 +40,26 @@ production clusters."* Auto-rotation was requested as RFE-4997 (a Jan 2026 KB co
 it closed as "done" with no shipped-version detail — verify against release notes before
 relying on it).
 
+## Cert-manager-native self-signed chain (this repo's approach)
+
+Rather than regenerating the operator's placeholders (below) or importing externally generated
+keys, the CA is bootstrapped **inside the cluster** with cert-manager, per the upstream
+[Bootstrapping CA issuers](https://cert-manager.io/docs/configuration/selfsigned/#bootstrapping-ca-issuers)
+recipe:
+
+1. `Issuer` with `spec.selfSigned: {}` — mints a root certificate.
+2. `Certificate` with `isCA: true` from that issuer — the root CA, stored as a TLS secret.
+3. `ca`-type `Issuer` referencing that secret — signs leaves.
+4. Wildcard `Certificate` for `*.apps.<domain>` wired into the IngressController's
+   `spec.defaultCertificate.name` — auto-renewed forever.
+
+Version facts verified 2026-12: `spec.selfSigned` confirmed working on cert-manager Operator
+for Red Hat OpenShift 1.18.0 (OCP 4.20), where Red Hat lists **Self-signed** among tested
+issuer providers; the `ca` issuer field is `secretName` in upstream docs from v1.13 onward
+(the `secretRef` form seen in some older material is not part of the supported range). Older
+builds lacking `spec.selfSigned` fall back to local openssl generation (`10-create-ca.sh
+--openssl`).
+
 ## Diagnostics (commands completed where the PDF export truncated them)
 
 ```console

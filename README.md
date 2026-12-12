@@ -1,10 +1,11 @@
 # openshift_certs_selfsigned
 
 Replace or renew the OpenShift Container Platform **default ingress certificate** with a
-**cert-manager-managed, self-signed** certificate chain: a private CA you control issues the
-router's wildcard certificate (`*.apps.<domain>`) and **renews it automatically** before it
-expires — instead of the Ingress Operator's bootstrap certificate, which is valid for 2 years
-and is never rotated.
+**fully cert-manager-managed, self-signed** chain: a `selfSigned` issuer bootstraps a private
+root CA *inside the cluster* (no openssl, no external key material), a `ca` issuer built from
+that CA signs the router's wildcard certificate (`*.apps.<domain>`), and cert-manager
+**renews it automatically** before it expires — instead of the Ingress Operator's bootstrap
+certificate, which is valid for 2 years and is never rotated.
 
 Condensed from Red Hat solution
 [*How to redeploy/renew an expired default ingress certificate in RHOCP?*](https://access.redhat.com/solutions/6458661)
@@ -40,15 +41,26 @@ repo removes the expiry cliff entirely:
 
 ```mermaid
 flowchart LR
-  ca["Secret selfsigned-ca-key-pair<br/>(self-signed root CA)"] --> iss["Issuer selfsigned-ca-issuer<br/>(kind: ca)"]
+  ss["Issuer selfsigned-bootstrap<br/>(kind: selfSigned)"] --> cacert["Certificate selfsigned-ca<br/>isCA: true, 10-year root"]
+  cacert --> ca["Secret selfsigned-ca-key-pair<br/>(root CA keypair)"]
+  ca --> iss["Issuer selfsigned-ca-issuer<br/>(kind: ca)"]
   iss --> cert["Certificate router-certs-selfsigned<br/>apps domain + *.apps wildcard<br/>renew 30d before expiry"]
   cert --> sec["Secret router-certs-selfsigned<br/>tls.crt / tls.key"]
   sec --> ic["IngressController default<br/>spec.defaultCertificate.name"]
   ic --> rt["router pods<br/>(hot reload, no rollout)"]
 ```
 
-All objects live in `openshift-ingress` so the namespaced `Issuer` reference matches the
-documented pattern, and the leaf secret lands where the IngressController expects it.
+This is the upstream cert-manager *"Bootstrapping CA issuers"* recipe
+(selfSigned issuer → `isCA: true` Certificate → `ca` issuer → leaf Certificate), applied to
+the OpenShift default ingress certificate. All objects live in `openshift-ingress` so the
+namespaced `Issuer` reference matches the documented pattern, and the leaf secret lands where
+the IngressController expects it.
+
+Availability: `spec.selfSigned` is confirmed working on cert-manager Operator for Red Hat
+OpenShift **1.18.0 / OCP 4.20**, where Red Hat lists **"Self-signed" among tested issuer
+providers**; the `ca` issuer's `secretName` field is the documented form since upstream
+cert-manager v1.13. `00-prereq-check.sh` probes your cluster's Issuer CRD, and
+`10-create-ca.sh` falls back to local openssl generation automatically on older builds.
 
 ## Scope
 
@@ -67,6 +79,7 @@ documented pattern, and the leaf secret lands where the IngressController expect
 |---|---|
 | OpenShift ≥ 4.13 | `oc get clusterversion` |
 | cert-manager Operator for Red Hat OpenShift ≥ 1.13.0 | `oc get csv -A \| grep cert-manager` |
+| `spec.selfSigned` in the Issuer CRD (default CA bootstrap; older builds fall back to `--openssl`) | probed by `00-prereq-check.sh` |
 | `cluster-admin`-level access | `oc auth can-i create certificates.cert-manager.io -n openshift-ingress` |
 | `oc` and `openssl` ≥ 1.1.1 on the admin host | `oc version`, `openssl version` |
 
@@ -81,7 +94,7 @@ later**.
 $ git clone https://github.com/syangsao/openshift_certs_selfsigned
 $ cd openshift_certs_selfsigned
 $ ./scripts/00-prereq-check.sh      # verifies cluster state; backs up existing cert secrets
-$ ./scripts/10-create-ca.sh         # self-signed root CA -> Secret selfsigned-ca-key-pair
+$ ./scripts/10-create-ca.sh         # cert-manager bootstraps the root CA (selfSigned -> isCA Certificate)
 $ ./scripts/20-issue-cert.sh        # Issuer + wildcard Certificate; waits for Ready
 $ ./scripts/30-wire-ingress.sh      # point IngressController 'default' at the new secret
 $ ./scripts/40-verify.sh            # Ready status, SANs, key/cert match, served-cert check
@@ -98,7 +111,19 @@ MachineConfigDaemon restart kubelet/CRI-O on every node (nodes briefly enter `No
 
 Commands mirror the OCP documentation; `<...>` are placeholders.
 
-### 1. Create the self-signed CA and store it as a TLS secret
+### 1. Bootstrap the self-signed root CA
+
+Default (cert-manager-native — the upstream *"Bootstrapping CA issuers"* recipe):
+
+```console
+$ oc apply -f manifests/selfsigned-bootstrap.yaml
+# Issuer selfsigned-bootstrap (selfSigned) mints Certificate selfsigned-ca (isCA: true);
+# its Secret selfsigned-ca-key-pair becomes the CA keypair:
+$ oc -n openshift-ingress wait --for=condition=Ready certificate/selfsigned-ca --timeout=120s
+```
+
+Fallback (operator builds without `spec.selfSigned`; `10-create-ca.sh --openssl` automates
+this):
 
 ```console
 $ openssl req -x509 -newkey rsa:4096 -sha256 -days 3650 -nodes \
@@ -157,6 +182,10 @@ From the OCP docs, *Create certificates for the Ingress Controller*:
   the router **hot-reloads** the new material — no rolling update, no downtime.
 - Changing `spec.defaultCertificate.name` on the IngressController **does** trigger a rolling
   update (step 4 above — executed once, at cutover).
+- The root CA itself is a 10-year `Certificate`; cert-manager renews it ~30 days before its
+  expiry and re-signs leaves at their next renewal (≤ 90 days later). When that happens,
+  redistribute the refreshed `selfsigned-ca.crt` to trusting clients — see
+  [`docs/troubleshooting.md`](docs/troubleshooting.md) § "Root CA rotated".
 
 ## Verification
 
@@ -190,7 +219,8 @@ Unlike a public CA, every client must trust `selfsigned-ca-key-pair`:
   manually and move it into the anchors directory.
 - **Nodes / cluster-internal callers**: step 5 above (`proxy/cluster` trustedCA).
 - **Browsers / monitoring systems**: import `ca.crt` into each client's trust store.
-- `scripts/10-create-ca.sh` writes a distributable copy to `selfsigned-ca.crt` (gitignored).
+- `scripts/10-create-ca.sh` writes a distributable copy to `selfsigned-ca.crt` (gitignored)
+  in both modes (cert-manager bootstrap and `--openssl`).
   Re-running it **without `--force` never replaces an existing CA** — replacing the CA
   invalidates every already-issued leaf until cert-manager renews them, which would break
   trusting clients in the interim.
@@ -215,7 +245,8 @@ See [`docs/troubleshooting.md`](docs/troubleshooting.md): unknown-authority erro
 ## Repository layout
 
 ```
-manifests/   issuer.yaml, certificate.yaml (template with __APP_DOMAIN__)
+manifests/   selfsigned-bootstrap.yaml (selfSigned Issuer + isCA Certificate),
+             issuer.yaml (ca Issuer), certificate.yaml (leaf template with __APP_DOMAIN__)
 scripts/     00-prereq-check, 10-create-ca, 20-issue-cert, 30-wire-ingress, 40-verify
 docs/        background.md (symptoms / diagnostics / root cause from the KB),
              troubleshooting.md
@@ -232,5 +263,10 @@ docs/        background.md (symptoms / diagnostics / root cause from the KB),
   [Understanding the default ingress certificate](https://docs.redhat.com/en/documentation/red_hat_openshift/4.20/networking-customize_certificates_understanding_default_router)
 - OCP docs — [Recovering from expired control plane certificates](https://docs.redhat.com/en/documentation/red_hat_openshift/4.20/administer-dr_recover_expired_control_plane_certs)
   (apiserver certs — out of scope here)
+- cert-manager docs — [CA issuers](https://cert-manager.io/docs/configuration/ca/) and
+  [SelfSigned / Bootstrapping CA issuers](https://cert-manager.io/docs/configuration/selfsigned/)
+  (the bootstrap recipe this repo applies; `ca.secretName` is the documented field form since v1.13)
+- OCP docs — cert-manager Operator for Red Hat OpenShift *issuer providers* chapter lists
+  **Self-signed** among tested issuer types (4.20)
 - RFE-4269 (alerting on ingress certificate expiry), RFE-4997 (auto-rotation of
   operator-generated certificates)

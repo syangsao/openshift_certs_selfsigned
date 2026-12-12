@@ -6,8 +6,12 @@ require_oc_login
 
 DOMAIN="$(app_domain)"
 
+if oc -n "$INGRESS_NS" get certificate "$BOOTSTRAP_CA_CERT" >/dev/null 2>&1; then
+  oc -n "$INGRESS_NS" wait --for=condition=Ready "certificate/$BOOTSTRAP_CA_CERT" --timeout=120s \
+    || die "root CA Certificate $BOOTSTRAP_CA_CERT not Ready — run ./scripts/10-create-ca.sh"
+fi
 oc -n "$INGRESS_NS" get secret "$CA_SECRET" >/dev/null 2>&1 \
-  || die "CA secret $INGRESS_NS/$CA_SECRET missing — run ./scripts/10-create-ca.sh first"
+  || die "CA secret $INGRESS_NS/$CA_SECRET missing — run ./scripts/10-create-ca.sh (adds --openssl on builds without spec.selfSigned)"
 
 log "applying Issuer $INGRESS_NS/$ISSUER"
 oc apply -f "$REPO_ROOT/manifests/issuer.yaml"

@@ -1,0 +1,48 @@
+# Cert-manager-native bootstrap of the self-signed root CA (no external key material).
+#
+# Chain (the upstream cert-manager "Bootstrapping CA issuers" recipe, applied here to
+# the OpenShift default ingress certificate):
+#   1. Issuer     selfsigned-bootstrap    (kind: selfSigned)  -> mints the root certificate
+#   2. Certificate selfsigned-ca          (isCA: true)        -> Secret selfsigned-ca-key-pair
+#   3. Issuer     selfsigned-ca-issuer    (kind: ca,           -> signs the wildcard leaf
+#         manifests/issuer.yaml)                               referencing that secret
+#   4. Certificate router-certs-selfsigned (wildcard leaf, manifests/certificate.yaml)
+#
+# Requires an operator build whose Issuer CRD exposes spec.selfSigned (00-prereq-check.sh
+# probes for it; confirmed on cert-manager Operator for Red Hat OpenShift 1.18.0 / OCP 4.20,
+# where "Self-signed" is listed among tested issuer providers). On older builds use
+# scripts/10-create-ca.sh --openssl instead (the script also switches automatically).
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: selfsigned-bootstrap
+  namespace: openshift-ingress
+  labels:
+    app.kubernetes.io/name: openshift-certs-selfsigned
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: selfsigned-ca
+  namespace: openshift-ingress
+  labels:
+    app.kubernetes.io/name: openshift-certs-selfsigned
+spec:
+  secretName: selfsigned-ca-key-pair
+  commonName: openshift-selfsigned-ca
+  isCA: true
+  privateKey:
+    algorithm: RSA
+    size: 4096
+    rotationPolicy: Always
+  # 10-year root. cert-manager renews it ~30 days before expiry and re-signs leaves at
+  # their next renewal (<= 90 days later). Redistribute the refreshed selfsigned-ca.crt
+  # to trusting clients when that happens (docs/troubleshooting.md "Root CA rotated").
+  duration: 87600h
+  renewBefore: 720h
+  issuerRef:
+    name: selfsigned-bootstrap
+    kind: Issuer
+    group: cert-manager.io

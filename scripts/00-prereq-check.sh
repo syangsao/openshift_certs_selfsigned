@@ -14,6 +14,13 @@ for crd in certificates.cert-manager.io issuers.cert-manager.io clusterissuers.c
   log "  ok: $crd"
 done
 
+log "selfSigned issuer support (cert-manager-native CA bootstrap):"
+if oc get crd issuers.cert-manager.io -o json 2>/dev/null | grep -q '"selfSigned"'; then
+  log "  ok: spec.selfSigned present — 10-create-ca.sh will bootstrap the CA via cert-manager"
+else
+  warn "spec.selfSigned absent — 10-create-ca.sh will fall back to '--openssl' mode automatically"
+fi
+
 log "cert-manager Operator for Red Hat OpenShift version:"
 CSV="$(oc get csv -A --no-headers 2>/dev/null | awk '$2 ~ /cert-manager/ {print $1, $2; exit}')"
 [[ -n "$CSV" ]] || die "no cert-manager CSV found; install 'cert-manager Operator for Red Hat OpenShift' from OperatorHub"
